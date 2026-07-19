@@ -11,6 +11,12 @@ from urllib.parse import urlparse
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("Proxy")
 
+# Egress ports a whitelisted host may be reached on. A whitelisted hostname is
+# NOT a blanket pass: without this, a job could `CONNECT github.com:22` and tunnel
+# arbitrary TCP (SSH, exfil, reverse shells) out of the sandbox through an allowed
+# host, since the whitelist only ever looked at the hostname.
+ALLOWED_PORTS = {443}
+
 # Default whitelist (will be overridden by args or env vars in real usage)
 DEFAULT_WHITELIST = [
     "pypi.org",
@@ -32,16 +38,30 @@ class WhitelistProxy(http.server.SimpleHTTPRequestHandler):
     def is_whitelisted(self, host: str) -> bool:
         if not host:
             return False
-            
-        # Strip port
+
+        # Split host from port, defaulting to the HTTPS port when none is given.
+        port = 443
         if ':' in host:
-            host = host.split(':')[0]
-            
-        # Check exact match or subdomain
+            host, _, port_str = host.partition(':')
+            try:
+                port = int(port_str)
+            except ValueError:
+                return False
+
+        # A whitelisted hostname is only reachable on an allowed egress port.
+        if port not in ALLOWED_PORTS:
+            return False
+
+        # Normalize before matching: DNS is case-insensitive and a trailing dot
+        # ("github.com.") is the same authority but a different string.
+        host = host.lower().rstrip('.')
+
+        # Check exact match or subdomain. The leading dot in '.' + domain is what
+        # stops "evil-github.com" from matching the whitelisted "github.com".
         for domain in self.whitelist:
             if host == domain or host.endswith('.' + domain):
                 return True
-        
+
         return False
 
     def do_CONNECT(self):
